@@ -15,25 +15,51 @@
 #include "app_config.h"             /* DL002_ADV_* settings */
 #include "ble.h"
 #include "battery.h"                /* BATTERY_NO_READING */
+#include "temperature.h"            /* TEMP_NO_READING */
 
 LOG_MODULE_REGISTER(ble);
 
-/* Manufacturer data, 13 bytes, as seen in nRF Connect:
- * F7 0E             company 0x0EF7 "Trackonomy Systems, Inc." (little-endian, set by the Bluetooth spec)
- * 52 58             Trackonomy marker (same as AL300)
- * D4 4A 85 BF 3E 17 MAC, same order as the boot log
- * 09 24             temperature, int16 big-endian, 0.01 °C (0x0924 = 2340 = 23.40 °C)
- * 1E                battery, 0.1 V (0x1E = 30 = 3.0 V), FF = no reading. Always the last byte
+/* Advertisement, 31 bytes (the BLE legacy maximum), as seen in nRF Connect raw data:
+ * 02 01 04           flags
+ * 1B FF              manufacturer data: length 27, type FF; the 26 bytes below follow
+ * F7 0E              company 0x0EF7 "Trackonomy Systems, Inc." (little-endian, set by the Bluetooth spec)
+ * 52 58              Trackonomy marker (same as AL300)
+ * 01                 packet version: bump when this layout changes
+ * D4 4A 85 BF 3E 17  MAC, same order as the boot log
+ * 09 24              temperature, int16 big-endian, 0.01 °C (0x0924 = 23.40 °C), 80 00 = no reading
+ * 80 00              min temperature, reserved (80 00 = no value)
+ * 80 00              max temperature, reserved (80 00 = no value)
+ * 00 00 00 00        reserved
+ * 00 2D              counter, +1 every minute since wake-up, big-endian
+ * FF BB              packet ID (constant)
+ * 1E                 battery, 0.1 V (0x1E = 3.0 V), FF = no reading. Always the last byte
  */
 #define TRACKONOMY_COMPANY_ID  0x0EF7
 #define TRACKONOMY_MARKER      0x5258
+#define PACKET_VERSION         0x01
+#define PACKET_ID              0xFFBB
+#define MFG_RESERVED_LEN       4
 
-#define MFG_COMPANY_OFFSET  0
-#define MFG_MARKER_OFFSET   (MFG_COMPANY_OFFSET + sizeof(uint16_t))
-#define MFG_MAC_OFFSET      (MFG_MARKER_OFFSET + sizeof(uint16_t))
-#define MFG_TEMP_OFFSET     (MFG_MAC_OFFSET + BT_ADDR_SIZE)
-#define MFG_BATTERY_OFFSET  (MFG_TEMP_OFFSET + sizeof(int16_t))
-#define MFG_DATA_LEN        (MFG_BATTERY_OFFSET + sizeof(uint8_t))
+#define MFG_COMPANY_OFFSET    0
+#define MFG_MARKER_OFFSET     (MFG_COMPANY_OFFSET + sizeof(uint16_t))
+#define MFG_VERSION_OFFSET    (MFG_MARKER_OFFSET + sizeof(uint16_t))
+#define MFG_MAC_OFFSET        (MFG_VERSION_OFFSET + sizeof(uint8_t))
+#define MFG_TEMP_OFFSET       (MFG_MAC_OFFSET + BT_ADDR_SIZE)
+#define MFG_MIN_TEMP_OFFSET   (MFG_TEMP_OFFSET + sizeof(int16_t))
+#define MFG_MAX_TEMP_OFFSET   (MFG_MIN_TEMP_OFFSET + sizeof(int16_t))
+#define MFG_RESERVED_OFFSET   (MFG_MAX_TEMP_OFFSET + sizeof(int16_t))
+#define MFG_COUNTER_OFFSET    (MFG_RESERVED_OFFSET + MFG_RESERVED_LEN)
+#define MFG_PACKET_ID_OFFSET  (MFG_COUNTER_OFFSET + sizeof(uint16_t))
+#define MFG_BATTERY_OFFSET    (MFG_PACKET_ID_OFFSET + sizeof(uint16_t))
+#define MFG_DATA_LEN          (MFG_BATTERY_OFFSET + sizeof(uint8_t))
+
+/* Every advertising field starts with a length byte and a type byte */
+#define AD_FIELD_HEADER_LEN   2
+#define AD_FLAGS_LEN          (AD_FIELD_HEADER_LEN + sizeof(uint8_t))
+#define AD_MFG_LEN            (AD_FIELD_HEADER_LEN + MFG_DATA_LEN)
+
+BUILD_ASSERT(AD_FLAGS_LEN + AD_MFG_LEN == BT_GAP_ADV_MAX_ADV_DATA_LEN,
+             "advertisement must fill the 31-byte BLE legacy maximum");
 
 #define MV_PER_DECIVOLT          100   /* battery byte is in 0.1 V steps */
 #define BATTERY_BYTE_MAX         127   /* top bit stays 0, like the old tape's 8-bit battery type */
@@ -50,7 +76,9 @@ LOG_MODULE_REGISTER(ble);
  */
 int16_t BTLE_LL_SetMaxPower(int16_t power);
 
-/* Fixed part filled in ble_init(), temperature by ble_set_temperature() */
+/* The packet. ble_init() sets its starting state; ble_set_temperature(), ble_set_battery() and
+ * ble_set_counter() put in new values. Reserved bytes and the counter start at 00 (static array).
+ */
 static uint8_t mfg_data[MFG_DATA_LEN];
 
 static const struct bt_data ad[] = {
@@ -137,8 +165,8 @@ static void ble_set_tx_power(int8_t requested_dbm)
 	        set_deci_dbm_abs / DECI_DBM_PER_DBM, set_deci_dbm_abs % DECI_DBM_PER_DBM);
 }
 
-/* Start the Bluetooth stack, set the TX power and fill the fixed part of the advertisement
- * (company ID, marker, MAC). Returns 0, the bt_enable() error, or -ENOENT if there is no address.
+/* Start the Bluetooth stack, set the TX power and the packet's starting state.
+ * Returns 0, the bt_enable() error, or -ENOENT if there is no address.
  */
 int ble_init(void)
 {
@@ -166,9 +194,17 @@ int ble_init(void)
 	bt_addr_le_to_str(&identity_address, address_text, sizeof(address_text));
 	LOG_INF("Bluetooth address %s", address_text);
 
-	/* Fixed part of the advertisement: company ID (little-endian, Bluetooth spec), then the marker */
+	/* Starting state of the packet. Company ID little-endian (Bluetooth spec), our fields big-endian */
 	sys_put_le16(TRACKONOMY_COMPANY_ID, &mfg_data[MFG_COMPANY_OFFSET]);
 	sys_put_be16(TRACKONOMY_MARKER, &mfg_data[MFG_MARKER_OFFSET]);
+	mfg_data[MFG_VERSION_OFFSET] = PACKET_VERSION;
+	sys_put_be16(PACKET_ID, &mfg_data[MFG_PACKET_ID_OFFSET]);
+
+	/* No values yet: "no reading" instead of 0.00 °C / 0 V. Min/max stay like this (reserved) */
+	ble_set_temperature(TEMP_NO_READING);
+	ble_set_battery(BATTERY_NO_READING);
+	sys_put_be16((uint16_t)TEMP_NO_READING, &mfg_data[MFG_MIN_TEMP_OFFSET]);
+	sys_put_be16((uint16_t)TEMP_NO_READING, &mfg_data[MFG_MAX_TEMP_OFFSET]);
 
 	/* Copy the MAC into the advertisement. Zephyr stores it reversed, so val[5] goes first
 	 * to make it read the same as the boot log.
@@ -202,6 +238,14 @@ void ble_set_battery(uint16_t battery_mv)
 
 	/* Capped so it fits the byte without wrapping, and can never be mistaken for FF */
 	mfg_data[MFG_BATTERY_OFFSET] = MIN(battery_decivolts, BATTERY_BYTE_MAX);
+}
+
+/* Put the counter into the advertisement (big-endian: 45 -> 00 2D).
+ * Goes on air from the next ble_adv_start().
+ */
+void ble_set_counter(uint16_t minutes_since_wake)
+{
+	sys_put_be16(minutes_since_wake, &mfg_data[MFG_COUNTER_OFFSET]);
 }
 
 /* Start advertising: non-connectable, fixed identity address, one packet every

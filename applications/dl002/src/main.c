@@ -16,6 +16,14 @@ LOG_MODULE_REGISTER(main);
 static const struct gpio_dt_spec led_green = GPIO_DT_SPEC_GET(DT_ALIAS(led0), gpios);
 static const struct gpio_dt_spec led_red   = GPIO_DT_SPEC_GET(DT_ALIAS(led1), gpios);
 
+/* Runs DL002_LED_BLINK_MS after a blink starts: green LED off */
+static void led_off_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	gpio_pin_set_dt(&led_green, 0);
+}
+static K_WORK_DELAYABLE_DEFINE(led_off_work, led_off_handler);
+
 /* Button pin info from the devicetree (alias "sw0" -> PB01, active low, pull-up) */
 static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios);
 
@@ -59,7 +67,7 @@ int main(void)
 
 	/* Both pins are outputs, both LEDs off (each one lit costs mA) */
 	int err = gpio_pin_configure_dt(&led_green, GPIO_OUTPUT_INACTIVE);
-
+	
 	if (err) {
 		LOG_ERR("Green LED pin configure FAILED (err %d)", err);
 	}
@@ -95,10 +103,14 @@ int main(void)
 		return 0;
 	}
 
-	/* Connectable for DL002_CONNECTABLE_WINDOW_MS after power-on, so a phone can connect */
+	/* Connectable for DL002_CONNECTABLE_WINDOW_MS after power-on, so a phone can connect.
+	 * Green LED on the whole time, so you can see the window
+	 */
 	if (ble_adv_start_connectable() == 0) {
+		gpio_pin_set_dt(&led_green, 1);
 		k_msleep(DL002_CONNECTABLE_WINDOW_MS);
 		ble_adv_stop();
+		gpio_pin_set_dt(&led_green, 0);
 	}
 
 	/* BLE works, so a phone could connect and send the next update: keep this firmware */
@@ -118,6 +130,11 @@ int main(void)
 
 			ble_set_temperature(temp_centi_celsius);
 			ble_set_battery(battery_read_mv());
+
+			/* Blink after the reading (LED on would pull the battery voltage down); the alarm turns it off */
+			gpio_pin_set_dt(&led_green, 1);
+			k_work_schedule(&led_off_work, K_MSEC(DL002_LED_BLINK_MS));
+
 			last_reading_ms = k_uptime_get();
 			first_reading = false;
 		}

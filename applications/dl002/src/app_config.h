@@ -20,4 +20,7 @@ BUILD_ASSERT(DL002_ADV_DURATION_MS < DL002_ADV_CYCLE_MS, "advertising must be sh
 #define DL002_CONNECTABLE_WINDOW_MS       15000   /* 15 s */
 #define DL002_CONNECTABLE_ADV_INTERVAL_MS 100     /* one packet every 100 ms during the window */
 
+/* Green LED: on during the connectable window, then one short blink after every reading */
+#define DL002_LED_BLINK_MS  50      /* how long each blink is on; try on hardware for visibility */
+
 #endif

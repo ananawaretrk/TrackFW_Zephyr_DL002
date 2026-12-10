@@ -23,4 +23,8 @@ BUILD_ASSERT(DL002_ADV_DURATION_MS < DL002_ADV_CYCLE_MS, "advertising must be sh
 /* Green LED: on during the connectable window, then one short blink after every reading */
 #define DL002_LED_BLINK_MS  50      /* how long each blink is on; try on hardware for visibility */
 
+/* Brand-new tape: sleep until the button is held this long (once activated it remembers) */
+#define DL002_BUTTON_HOLD_MS  3000    /* 3 s */
+#define DL002_BUTTON_POLL_MS  100     /* while held: how often we check it is still down */
+
 #endif

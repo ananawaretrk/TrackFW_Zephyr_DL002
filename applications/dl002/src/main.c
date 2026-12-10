@@ -9,6 +9,7 @@
 #include "battery.h"                /* battery_init(), battery_read_mv() */
 #include <zephyr/dfu/mcuboot.h>     /* boot_is_img_confirmed(), boot_write_img_confirmed() */
 #include <app_version.h>            /* APP_VERSION_STRING, from the VERSION file */
+#include <zephyr/storage/flash_map.h> /* flash_area_open(), _read(), _erase(), _write() */
 
 LOG_MODULE_REGISTER(main);
 
@@ -30,12 +31,84 @@ static const struct gpio_dt_spec button = GPIO_DT_SPEC_GET(DT_ALIAS(sw0), gpios)
 /* Holds our callback registration (Zephyr needs this to remember who to call) */
 static struct gpio_callback button_cb;
 
-static volatile int press_count;
+/* Given by the button interrupt: wakes wait_for_button_hold() */
+static K_SEM_DEFINE(button_sem, 0, 1);
 
 /* Called by Zephyr the instant the button is pressed (runs in interrupt context) */
 static void button_pressed(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
 {
-	press_count++;
+	k_sem_give(&button_sem);
+}
+
+/* Sleep (EM2) until the button is held for DL002_BUTTON_HOLD_MS. A shorter press goes back to sleep */
+static void wait_for_button_hold(void)
+{
+	LOG_INF("Sleeping: hold the button %d ms to start", DL002_BUTTON_HOLD_MS);
+
+	while (1) {
+		/* Nothing to do until the button interrupt, so the chip sleeps (EM2) here */
+		k_sem_take(&button_sem, K_FOREVER);
+
+		int64_t pressed_at_ms = k_uptime_get();
+
+		while (gpio_pin_get_dt(&button) == 1) {
+			if (k_uptime_get() - pressed_at_ms >= DL002_BUTTON_HOLD_MS) {
+				LOG_INF("Button held, starting");
+				return;
+			}
+			k_msleep(DL002_BUTTON_POLL_MS);
+		}
+	}
+}
+
+/* Activation flag: the first word of the "storage" flash partition (dl002.dts, 0x7C000).
+ * Erased flash (FF FF FF FF) = brand-new tape. Only a mass erase clears it again
+ */
+#define ACTIVATED_MAGIC  0x41435456   /* "ACTV" */
+
+/* true if this tape was activated before. If the flash can't be read: false (sleeps, safe side) */
+static bool is_activated(void)
+{
+	const struct flash_area *storage;
+	uint32_t flag = 0;
+
+	int err = flash_area_open(FIXED_PARTITION_ID(storage_partition), &storage);
+
+	if (err) {
+		LOG_ERR("Activation flag: storage open FAILED (err %d)", err);
+		return false;
+	}
+	err = flash_area_read(storage, 0, &flag, sizeof(flag));
+	flash_area_close(storage);
+	if (err) {
+		LOG_ERR("Activation flag: read FAILED (err %d)", err);
+		return false;
+	}
+	return flag == ACTIVATED_MAGIC;
+}
+
+/* Remember the activation: erase the storage partition (it may hold old data), then write the flag */
+static void save_activated(void)
+{
+	const struct flash_area *storage;
+	const uint32_t flag = ACTIVATED_MAGIC;
+
+	int err = flash_area_open(FIXED_PARTITION_ID(storage_partition), &storage);
+
+	if (err) {
+		LOG_ERR("Activation flag: storage open FAILED (err %d)", err);
+		return;
+	}
+	err = flash_area_erase(storage, 0, storage->fa_size);
+	if (err == 0) {
+		err = flash_area_write(storage, 0, &flag, sizeof(flag));
+	}
+	flash_area_close(storage);
+	if (err) {
+		LOG_ERR("Activation flag: save FAILED (err %d)", err);
+		return;
+	}
+	LOG_INF("Activated: saved in flash");
 }
 
 /* After a firmware update the new firmware runs "on trial": if the device resets before this
@@ -67,7 +140,7 @@ int main(void)
 
 	/* Both pins are outputs, both LEDs off (each one lit costs mA) */
 	int err = gpio_pin_configure_dt(&led_green, GPIO_OUTPUT_INACTIVE);
-	
+
 	if (err) {
 		LOG_ERR("Green LED pin configure FAILED (err %d)", err);
 	}
@@ -97,6 +170,19 @@ int main(void)
 
 	/* On failure it prints why, and every battery_read_mv() gives BATTERY_NO_READING */
 	battery_init();
+
+	/* Brand-new tape: sleep until the button is held, then remember it in flash.
+	 * Activated before (any reset since, battery out and in, DFU update): run straight away
+	 */
+	if (is_activated()) {
+		LOG_INF("Activated before: starting");
+	} else {
+		wait_for_button_hold();
+		save_activated();
+	}
+
+	/* The counter counts from here (uptime also includes the time asleep) */
+	int64_t started_ms = k_uptime_get();
 
 	/* On failure it prints why; without Bluetooth there is nothing to do */
 	if (ble_init() != 0) {
@@ -140,7 +226,7 @@ int main(void)
 		}
 
 		/* Counter: whole minutes since wake-up. Wraps to 00 00 after 65535 (~45.5 days) */
-		ble_set_counter((uint16_t)(k_uptime_get() / (MSEC_PER_SEC * SEC_PER_MIN)));
+		ble_set_counter((uint16_t)((k_uptime_get() - started_ms) / (MSEC_PER_SEC * SEC_PER_MIN)));
 
 		/* Advertising: every cycle, with the latest temperature. On failure it prints why */
 		ble_adv_start();

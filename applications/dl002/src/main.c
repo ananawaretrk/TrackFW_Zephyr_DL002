@@ -10,6 +10,7 @@
 #include <zephyr/dfu/mcuboot.h>     /* boot_is_img_confirmed(), boot_write_img_confirmed() */
 #include <app_version.h>            /* APP_VERSION_STRING, from the VERSION file */
 #include <zephyr/storage/flash_map.h> /* flash_area_open(), _read(), _erase(), _write() */
+#include <zephyr/random/random.h>  /* sys_rand32_get() */
 
 LOG_MODULE_REGISTER(main);
 
@@ -232,7 +233,7 @@ int main(void)
 		ble_adv_start();
 
 		/* The alarm stops advertising during this sleep; CONFIG_PM puts the chip in EM2 */
-		k_msleep(DL002_ADV_CYCLE_MS);
+		k_msleep(DL002_ADV_CYCLE_MS + sys_rand32_get() % (DL002_ADV_JITTER_MS + 1));
 	}
 
 	return 0;

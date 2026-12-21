@@ -10,5 +10,6 @@ void ble_set_counter(uint16_t minutes_since_wake);
 int ble_adv_start(void);
 int ble_adv_start_connectable(void);
 void ble_adv_stop(void);
+void ble_disconnect(void);
 
 #endif

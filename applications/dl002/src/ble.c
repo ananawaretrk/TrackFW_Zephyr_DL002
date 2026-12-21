@@ -16,6 +16,7 @@
 #include "ble.h"
 #include "battery.h"                /* BATTERY_NO_READING */
 #include "temperature.h"            /* TEMP_NO_READING */
+#include "leds.h"                   /* leds_show() */
 
 LOG_MODULE_REGISTER(ble);
 
@@ -127,6 +128,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 		return;
 	}
 	LOG_INF("Connected: %s", address_text);
+	leds_show(LED_GREEN, DL002_LED_CONNECT_ON_MS, DL002_LED_CONNECT_OFF_MS, DL002_LED_CONNECT_FLASHES);
 }
 
 /* Called when the connection ends; reason 0x13 = the phone disconnected */
@@ -142,6 +144,24 @@ BT_CONN_CB_DEFINE(conn_callbacks) = {
 	.connected = connected,
 	.disconnected = disconnected,
 };
+
+/* For ble_disconnect(): drop this connection. -ENOTCONN = it's already gone */
+static void disconnect_conn(struct bt_conn *conn, void *user_data)
+{
+	ARG_UNUSED(user_data);
+
+	int err = bt_conn_disconnect(conn, BT_HCI_ERR_REMOTE_USER_TERM_CONN);
+
+	if (err && err != -ENOTCONN) {
+		LOG_ERR("Disconnect FAILED (err %d)", err);
+	}
+}
+
+/* Drop the phone, if one is still connected (before sleeping, so the radio stays off) */
+void ble_disconnect(void)
+{
+	bt_conn_foreach(BT_CONN_TYPE_LE, disconnect_conn, NULL);
+}
 
 /* Set the Bluetooth TX power (at most TX_POWER_MAX_DBM). The radio uses the nearest step at or
  * just below the request (lowest step -27.5 dBm); the Silabs library returns that step, so we

@@ -206,6 +206,9 @@ static void run_until_button_hold(void)
 	int64_t last_reading_ms = 0;
 	bool first_reading = true;
 
+	/* Forget presses from before the loop (the wake-up hold bounces when let go) */
+	k_sem_reset(&button_sem);
+
 	while (1) {
 		/* Temperature: a new reading on the first cycle, then once a minute has passed */
 		if (first_reading || k_uptime_get() - last_reading_ms >= DL002_TEMP_MEASURE_INTERVAL_MS) {
@@ -246,7 +249,7 @@ static void run_until_button_hold(void)
 
 int main(void)
 {
-	LOG_INF("DL002 firmware v%s", APP_VERSION_STRING);
+	LOG_INF("S05TP firmware v%s", APP_VERSION_STRING);
 
 	if (leds_init() != 0) {
 		return 0;

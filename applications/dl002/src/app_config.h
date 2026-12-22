@@ -20,6 +20,7 @@ BUILD_ASSERT(DL002_ADV_DURATION_MS < DL002_ADV_CYCLE_MS - DL002_ADV_JITTER_MS, "
 /* After waking a phone can connect for this long (to configure the device later) */
 #define DL002_CONNECTABLE_WINDOW_MS       15000   /* 15 s */
 #define DL002_CONNECTABLE_ADV_INTERVAL_MS 100     /* one packet every 100 ms during the window */
+#define DL002_CONNECTION_MAX_MS           180000  /* a phone still connected after 3 min is disconnected */
 
 /* Hold the button this long to wake up or to go to sleep (REQ-025, REQ-026) */
 #define DL002_BUTTON_HOLD_MS  3000    /* 3 s */

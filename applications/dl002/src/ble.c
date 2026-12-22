@@ -117,6 +117,16 @@ static void stop_adv_handler(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(stop_adv_work, stop_adv_handler);
 
+/* Runs DL002_CONNECTION_MAX_MS after a phone connects, if it is still connected: drop it (saves battery) */
+static void connection_timeout_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	LOG_INF("Phone connected for %d ms: disconnecting", DL002_CONNECTION_MAX_MS);
+	ble_disconnect();
+}
+
+static K_WORK_DELAYABLE_DEFINE(connection_timeout_work, connection_timeout_handler);
+
 /* Called by the Bluetooth stack when a phone connects (or the attempt fails) */
 static void connected(struct bt_conn *conn, uint8_t err)
 {
@@ -129,6 +139,7 @@ static void connected(struct bt_conn *conn, uint8_t err)
 	}
 	LOG_INF("Connected: %s", address_text);
 	leds_show(LED_GREEN, DL002_LED_CONNECT_ON_MS, DL002_LED_CONNECT_OFF_MS, DL002_LED_CONNECT_FLASHES);
+	k_work_schedule(&connection_timeout_work, K_MSEC(DL002_CONNECTION_MAX_MS));
 }
 
 /* Called when the connection ends; reason 0x13 = the phone disconnected */
@@ -138,6 +149,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 
 	bt_addr_le_to_str(bt_conn_get_dst(conn), address_text, sizeof(address_text));
 	LOG_INF("Disconnected: %s (reason 0x%02x)", address_text, reason);
+	k_work_cancel_delayable(&connection_timeout_work);
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {

@@ -1,2 +1,4 @@
 build/
 .DS_Store
+# Private signing keys: never commit (kept in google drive + emailed to manager)
+*.pem

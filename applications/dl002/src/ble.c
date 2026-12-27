@@ -12,6 +12,11 @@
 #include <zephyr/sys/util.h>        /* MIN(), DIV_ROUND_CLOSEST() */
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>  /* BT_CONN_CB_DEFINE(), bt_conn_get_dst() */
+#include <string.h>                 /* memcmp() */
+#include <zephyr/bluetooth/gatt.h>  /* BT_GATT_SERVICE_DEFINE(); brings the UUID macros too */
+#include <zephyr/dfu/mcuboot.h>     /* boot_request_upgrade() */
+#include <zephyr/sys/reboot.h>      /* sys_reboot() */
+#include <zephyr/mgmt/mcumgr/mgmt/callbacks.h>  /* mgmt_callback_register(), MGMT_ERR_EACCESSDENIED */
 #include "app_config.h"             /* DL002_ADV_* settings */
 #include "ble.h"
 #include "battery.h"                /* BATTERY_NO_READING */
@@ -117,15 +122,129 @@ static void stop_adv_handler(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(stop_adv_work, stop_adv_handler);
 
-/* Runs DL002_CONNECTION_MAX_MS after a phone connects, if it is still connected: drop it (saves battery) */
+/* Runs DL002_CONNECTION_MAX_MS after a phone connects, or after its last DFU command,
+ * if it is still connected: drop it (saves battery)
+ */
 static void connection_timeout_handler(struct k_work *work)
 {
 	ARG_UNUSED(work);
-	LOG_INF("Phone connected for %d ms: disconnecting", DL002_CONNECTION_MAX_MS);
+	LOG_INF("Phone connection limit (%d ms): disconnecting", DL002_CONNECTION_MAX_MS);
 	ble_disconnect();
 }
 
 static K_WORK_DELAYABLE_DEFINE(connection_timeout_work, connection_timeout_handler);
+
+/* DFU over BLE (MCUmgr). Same UUIDs and key as AL300 (Confluence "Characteristics and data
+ * format"). Until a phone writes "TRKDFU" to the DFU control characteristic, every MCUmgr
+ * command is refused (as gbt_global); a disconnect locks it again. When the whole image is in,
+ * we mark it and restart so MCUboot installs it (as AL300, without clearing flash).
+ */
+#define DFU_SERVICE_UUID_VAL  BT_UUID_128_ENCODE(0xcb4d24a0, 0x8a66, 0x4368, 0x9163, 0xa0b1eda5916b)
+#define DFU_CONTROL_UUID_VAL  BT_UUID_128_ENCODE(0xcb4d24a2, 0x8a66, 0x4368, 0x9163, 0xa0b1eda5916b)
+#define DFU_UNLOCK_KEY        "TRKDFU"
+#define DFU_UNLOCK_KEY_LEN    (sizeof(DFU_UNLOCK_KEY) - 1)   /* 6, without the '\0' */
+#define DFU_REBOOT_DELAY_MS   2000   /* as AL300: lets the reply to the last chunk reach the phone */
+
+static bool dfu_locked = true;
+
+/* The phone wrote to the DFU control characteristic: unlock if it is the key */
+static ssize_t dfu_control_write(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                                 const void *buf, uint16_t len, uint16_t offset, uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != DFU_UNLOCK_KEY_LEN) {
+		LOG_WRN("DFU key: wrong length");
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+	if (memcmp(buf, DFU_UNLOCK_KEY, DFU_UNLOCK_KEY_LEN) != 0) {
+		LOG_WRN("DFU key: wrong key");
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_PDU);
+	}
+	dfu_locked = false;
+	LOG_INF("DFU unlocked");
+	return len;
+}
+
+BT_GATT_SERVICE_DEFINE(dfu_service,
+	BT_GATT_PRIMARY_SERVICE(BT_UUID_DECLARE_128(DFU_SERVICE_UUID_VAL)),
+	BT_GATT_CHARACTERISTIC(BT_UUID_DECLARE_128(DFU_CONTROL_UUID_VAL), BT_GATT_CHRC_WRITE,
+	                       BT_GATT_PERM_WRITE, NULL, dfu_control_write, NULL),
+);
+
+/* MCUmgr calls this before it runs any command from the phone (smp.c:219) */
+static enum mgmt_cb_return dfu_command_check(uint32_t event, enum mgmt_cb_return prev_status,
+                                             int32_t *rc, uint16_t *group, bool *abort_more,
+                                             void *data, size_t data_size)
+{
+	ARG_UNUSED(event);
+	ARG_UNUSED(prev_status);
+	ARG_UNUSED(group);
+	ARG_UNUSED(abort_more);
+	ARG_UNUSED(data);
+	ARG_UNUSED(data_size);
+
+	if (dfu_locked) {
+		LOG_WRN("MCUmgr command rejected: DFU locked");
+		*rc = MGMT_ERR_EACCESSDENIED;
+		return MGMT_CB_ERROR_RC;
+	}
+	/* DFU going on: count the 3 min from this command, so the limit can't cut an upload off */
+	k_work_reschedule(&connection_timeout_work, K_MSEC(DL002_CONNECTION_MAX_MS));
+	return MGMT_CB_OK;
+}
+
+/* Restart so MCUboot installs the new image (as AL300 util.cpp reboot_wk_handler) */
+static void dfu_reboot_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+	sys_reboot(SYS_REBOOT_COLD);   /* as AL300; same reset as WARM on our chip (scb.c:41-46) */
+}
+
+static K_WORK_DELAYABLE_DEFINE(dfu_reboot_work, dfu_reboot_handler);
+
+/* MCUmgr calls this once the whole image is in slot 1 (img_mgmt.c:974) */
+static enum mgmt_cb_return dfu_upload_done(uint32_t event, enum mgmt_cb_return prev_status,
+                                           int32_t *rc, uint16_t *group, bool *abort_more,
+                                           void *data, size_t data_size)
+{
+	ARG_UNUSED(event);
+	ARG_UNUSED(prev_status);
+	ARG_UNUSED(rc);
+	ARG_UNUSED(group);
+	ARG_UNUSED(abort_more);
+	ARG_UNUSED(data);
+	ARG_UNUSED(data_size);
+
+	/* Mark it "test": MCUboot installs it on the next restart, and goes back to the old
+	 * firmware if confirm_firmware() never confirms it
+	 */
+	int err = boot_request_upgrade(BOOT_UPGRADE_TEST);
+
+	if (err) {
+		LOG_ERR("Marking the new image FAILED (err %d): not restarting", err);
+		return MGMT_CB_OK;
+	}
+	LOG_INF("New image received: restarting in %d ms to install it", DFU_REBOOT_DELAY_MS);
+	k_work_schedule(&dfu_reboot_work, K_MSEC(DFU_REBOOT_DELAY_MS));
+	return MGMT_CB_OK;
+}
+
+/* One callback per event group: MCUmgr matches a callback to one group only (mgmt.c:172-175) */
+static struct mgmt_callback dfu_command_callback = {
+	.callback = dfu_command_check,
+	.event_id = MGMT_EVT_OP_CMD_RECV,
+};
+
+static struct mgmt_callback dfu_upload_done_callback = {
+	.callback = dfu_upload_done,
+	.event_id = MGMT_EVT_OP_IMG_MGMT_DFU_PENDING,
+};
 
 /* Called by the Bluetooth stack when a phone connects (or the attempt fails) */
 static void connected(struct bt_conn *conn, uint8_t err)
@@ -150,6 +269,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	bt_addr_le_to_str(bt_conn_get_dst(conn), address_text, sizeof(address_text));
 	LOG_INF("Disconnected: %s (reason 0x%02x)", address_text, reason);
 	k_work_cancel_delayable(&connection_timeout_work);
+	dfu_locked = true;   /* the next phone must send the key again (as AL300 ble.c:160) */
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -202,6 +322,10 @@ static void ble_set_tx_power(int8_t requested_dbm)
  */
 int ble_init(void)
 {
+	/* DFU lock and auto-install: in place before any phone can connect */
+	mgmt_callback_register(&dfu_command_callback);
+	mgmt_callback_register(&dfu_upload_done_callback);
+
 	/* Start the Bluetooth stack (radio library, controller) */
 	int err = bt_enable(NULL);
 

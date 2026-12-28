@@ -77,10 +77,13 @@ static enum button_press read_button_press(void)
 	return BUTTON_CLICK;
 }
 
-/* Activation flag: the first word of the "storage" flash partition (dl002.dts, 0x7C000).
+/* "storage" flash partition (dl002.dts, 0x7C000, 16 KB) = two 8 KB flash pages:
+ *   page A (0x7C000): activation flag, its first word
+ *   page B (0x7E000): calibration gain + offset (later); sleep/activate never erase it
  * Erased flash (FF FF FF FF) = brand-new tape, or put back to sleep (save_sleeping())
  */
 #define ACTIVATED_MAGIC  0x41435456   /* "ACTV" */
+#define STORAGE_FLAG_PAGE_SIZE  0x2000  /* 8 KB = FLASH_PAGE_SIZE (efr32bg22c224f512gm32.h:280) */
 
 /* true if this tape was activated before. If the flash can't be read: false (sleeps, safe side) */
 static bool is_activated(void)
@@ -103,7 +106,7 @@ static bool is_activated(void)
 	return flag == ACTIVATED_MAGIC;
 }
 
-/* Remember the activation: erase the storage partition (it may hold old data), then write the flag */
+/* Remember the activation: erase page A (it may hold old data), then write the flag */
 static void save_activated(void)
 {
 	const struct flash_area *storage;
@@ -115,7 +118,7 @@ static void save_activated(void)
 		LOG_ERR("Activation flag: storage open FAILED (err %d)", err);
 		return;
 	}
-	err = flash_area_erase(storage, 0, storage->fa_size);
+	err = flash_area_erase(storage, 0, STORAGE_FLAG_PAGE_SIZE); /* page A only: keeps page B */
 	if (err == 0) {
 		err = flash_area_write(storage, 0, &flag, sizeof(flag));
 	}
@@ -127,7 +130,7 @@ static void save_activated(void)
 	LOG_INF("Activated: saved in flash");
 }
 
-/* Put to sleep: erase the storage partition, so if the chip ever resets while asleep it stays asleep */
+/* Put to sleep: erase page A, so if the chip ever resets while asleep it stays asleep */
 static void save_sleeping(void)
 {
 	const struct flash_area *storage;
@@ -138,7 +141,7 @@ static void save_sleeping(void)
 		LOG_ERR("Sleep flag: storage open FAILED (err %d)", err);
 		return;
 	}
-	err = flash_area_erase(storage, 0, storage->fa_size);
+	err = flash_area_erase(storage, 0, STORAGE_FLAG_PAGE_SIZE); /* page A only: keeps page B */
 	flash_area_close(storage);
 	if (err) {
 		LOG_ERR("Sleep flag: save FAILED (err %d)", err);

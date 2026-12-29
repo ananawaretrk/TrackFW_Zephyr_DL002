@@ -8,6 +8,7 @@
 #include "ble.h"                    /* ble_init(), ble_set_temperature(), ble_set_battery(), ble_set_counter(), ble_adv_start() */
 #include "battery.h"                /* battery_init(), battery_read_mv() */
 #include "leds.h"                   /* leds_init(), leds_show() */
+#include "calibration.h"            /* calibration_load() */
 #include <zephyr/dfu/mcuboot.h>     /* boot_is_img_confirmed(), boot_write_img_confirmed() */
 #include <app_version.h>            /* APP_VERSION_STRING, from the VERSION file */
 #include <zephyr/storage/flash_map.h> /* flash_area_open(), _read(), _erase(), _write() */
@@ -278,6 +279,9 @@ int main(void)
 
 	/* On failure it prints why, and every battery_read_mv() gives BATTERY_NO_READING */
 	battery_init();
+
+	/* Gain/offset from the factory calibration (flash page B), or x1 / 0 if never calibrated */
+	calibration_load();
 
 	/* Brand-new tape, or put to sleep last time: asleep until the button is held.
 	 * Activated (any reset since, battery out and in, DFU update): run straight away

@@ -20,6 +20,15 @@
 		};
 	};
 
+	/* UART off (after the calibration window, calibration_uart.c): both pins disabled, as at
+	 * reset. No properties = pin off (pinctrl_soc.h:46-56)
+	 */
+	usart1_sleep: usart1_sleep {
+		group0 {
+			pins = <USART1_TX_PA0>, <USART1_RX_PB0>;
+		};
+	};
+
 	/* SPI to HCT6911: SCLK = PA06, MOSI = PB02, MISO = PC03 ([SCH] PT100 box).
 	 * USART0 CLK/TX/RX can route to any port ([DS] p.89).
 	 */

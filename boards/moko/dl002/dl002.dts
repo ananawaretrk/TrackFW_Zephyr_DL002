@@ -139,7 +139,8 @@
 &usart1 {
 	current-speed = <115200>;
 	pinctrl-0 = <&usart1_default>;
-	pinctrl-names = "default";
+	pinctrl-1 = <&usart1_sleep>;	/* UART off: pins off (calibration_uart.c) */
+	pinctrl-names = "default", "sleep";
 	status = "okay";
 };
 

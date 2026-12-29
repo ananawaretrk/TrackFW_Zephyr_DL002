@@ -9,6 +9,7 @@
 #include "battery.h"                /* battery_init(), battery_read_mv() */
 #include "leds.h"                   /* leds_init(), leds_show() */
 #include "calibration.h"            /* calibration_load() */
+#include "calibration_uart.h"       /* calibration_uart_listen() */
 #include <zephyr/dfu/mcuboot.h>     /* boot_is_img_confirmed(), boot_write_img_confirmed() */
 #include <app_version.h>            /* APP_VERSION_STRING, from the VERSION file */
 #include <zephyr/storage/flash_map.h> /* flash_area_open(), _read(), _erase(), _write() */
@@ -282,6 +283,9 @@ int main(void)
 
 	/* Gain/offset from the factory calibration (flash page B), or x1 / 0 if never calibrated */
 	calibration_load();
+
+	/* Factory calibration: MOKO's PC tool can talk to us over UART for a while, then the UART is off */
+	calibration_uart_listen();
 
 	/* Brand-new tape, or put to sleep last time: asleep until the button is held.
 	 * Activated (any reset since, battery out and in, DFU update): run straight away

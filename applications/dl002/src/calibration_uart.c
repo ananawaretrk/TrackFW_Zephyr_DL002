@@ -20,6 +20,7 @@
 #include "calibration_uart.h"
 #include "activation.h"                /* save_sleeping(), is_activated(): 0x34 */
 #include "temperature.h"               /* temperature_read_ohm_x100(): 0x45 */
+#include "calibration.h"               /* calibration_get(): 0x44 */
 
 LOG_MODULE_REGISTER(calibration_uart);
 
@@ -44,6 +45,7 @@ LOG_MODULE_REGISTER(calibration_uart);
 /* Commands (doc 2.2) */
 #define COMMAND_MAC         0x01
 #define COMMAND_RESISTANCE  0x45
+#define COMMAND_CALIBRATION_READ  0x44
 #define COMMAND_SLEEP       0x34
 
 /* MOKO's firmware ignores the same command again within 300 ms (uart_commd.c:79-97),
@@ -114,6 +116,19 @@ static void send_resistance(void)
 	send_reply(COMMAND_RESISTANCE, resistance, sizeof(resistance));
 }
 
+/* 0x44 reply: gain then offset in use now, 4 bytes each, signed big-endian (doc 4.6) */
+static void send_calibration(void)
+{
+	int32_t gain_q16;
+	int32_t offset_x100;
+	uint8_t values[8];
+
+	calibration_get(&gain_q16, &offset_x100);
+	sys_put_be32((uint32_t)gain_q16, &values[0]);
+	sys_put_be32((uint32_t)offset_x100, &values[4]);
+	send_reply(COMMAND_CALIBRATION_READ, values, sizeof(values));
+}
+
 /* Answer one command. Returns true once 0x34 (sleep) is done: stop listening */
 static bool answer_command(uint8_t command, uint8_t data_length)
 {
@@ -130,6 +145,14 @@ static bool answer_command(uint8_t command, uint8_t data_length)
 		/* Read only (LEN 0), as MOKO's firmware */
 		if (data_length == 0) {
 			send_resistance();
+		} else {
+			send_result(command, false);
+		}
+		return false;
+	case COMMAND_CALIBRATION_READ:
+		/* Read only (LEN 0): the host never writes them (doc 4.6) */
+		if (data_length == 0) {
+			send_calibration();
 		} else {
 			send_result(command, false);
 		}

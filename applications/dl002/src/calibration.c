@@ -1,5 +1,5 @@
 /*
- * PT100 calibration values in flash page B (see main.c: storage = page A flag + page B calibration).
+ * PT100 calibration values in flash page B (see activation.c: storage = page A flag + page B calibration).
  * Record: gain, offset, then the magic word. The magic is written last, so a power cut halfway
  * through a save leaves no magic -> defaults are used, never half a record.
  */
@@ -10,7 +10,7 @@
 
 LOG_MODULE_REGISTER(calibration);
 
-#define CALIBRATION_PAGE_OFFSET  0x2000      /* page B: right after page A (main.c STORAGE_FLAG_PAGE_SIZE) */
+#define CALIBRATION_PAGE_OFFSET  0x2000      /* page B: right after page A (activation.c STORAGE_FLAG_PAGE_SIZE) */
 #define CALIBRATION_PAGE_SIZE    0x2000      /* 8 KB = one flash page (erase-block-size, xg22.dtsi:274) */
 #define CALIBRATION_MAGIC        0x43414C42  /* "CALB" */
 

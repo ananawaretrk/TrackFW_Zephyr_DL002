@@ -10,9 +10,9 @@
 #include "leds.h"                   /* leds_init(), leds_show() */
 #include "calibration.h"            /* calibration_load() */
 #include "calibration_uart.h"       /* calibration_uart_listen() */
+#include "activation.h"             /* is_activated(), save_activated(), save_sleeping() */
 #include <zephyr/dfu/mcuboot.h>     /* boot_is_img_confirmed(), boot_write_img_confirmed() */
 #include <app_version.h>            /* APP_VERSION_STRING, from the VERSION file */
-#include <zephyr/storage/flash_map.h> /* flash_area_open(), _read(), _erase(), _write() */
 #include <zephyr/random/random.h>  /* sys_rand32_get() */
 
 LOG_MODULE_REGISTER(main);
@@ -77,79 +77,6 @@ static enum button_press read_button_press(void)
 		k_msleep(DL002_BUTTON_POLL_MS);
 	}
 	return BUTTON_CLICK;
-}
-
-/* "storage" flash partition (dl002.dts, 0x7C000, 16 KB) = two 8 KB flash pages:
- *   page A (0x7C000): activation flag, its first word
- *   page B (0x7E000): calibration gain + offset (later); sleep/activate never erase it
- * Erased flash (FF FF FF FF) = brand-new tape, or put back to sleep (save_sleeping())
- */
-#define ACTIVATED_MAGIC  0x41435456   /* "ACTV" */
-#define STORAGE_FLAG_PAGE_SIZE  0x2000  /* 8 KB = FLASH_PAGE_SIZE (efr32bg22c224f512gm32.h:280) */
-
-/* true if this tape was activated before. If the flash can't be read: false (sleeps, safe side) */
-static bool is_activated(void)
-{
-	const struct flash_area *storage;
-	uint32_t flag = 0;
-
-	int err = flash_area_open(FIXED_PARTITION_ID(storage_partition), &storage);
-
-	if (err) {
-		LOG_ERR("Activation flag: storage open FAILED (err %d)", err);
-		return false;
-	}
-	err = flash_area_read(storage, 0, &flag, sizeof(flag));
-	flash_area_close(storage);
-	if (err) {
-		LOG_ERR("Activation flag: read FAILED (err %d)", err);
-		return false;
-	}
-	return flag == ACTIVATED_MAGIC;
-}
-
-/* Remember the activation: erase page A (it may hold old data), then write the flag */
-static void save_activated(void)
-{
-	const struct flash_area *storage;
-	const uint32_t flag = ACTIVATED_MAGIC;
-
-	int err = flash_area_open(FIXED_PARTITION_ID(storage_partition), &storage);
-
-	if (err) {
-		LOG_ERR("Activation flag: storage open FAILED (err %d)", err);
-		return;
-	}
-	err = flash_area_erase(storage, 0, STORAGE_FLAG_PAGE_SIZE); /* page A only: keeps page B */
-	if (err == 0) {
-		err = flash_area_write(storage, 0, &flag, sizeof(flag));
-	}
-	flash_area_close(storage);
-	if (err) {
-		LOG_ERR("Activation flag: save FAILED (err %d)", err);
-		return;
-	}
-	LOG_INF("Activated: saved in flash");
-}
-
-/* Put to sleep: erase page A, so if the chip ever resets while asleep it stays asleep */
-static void save_sleeping(void)
-{
-	const struct flash_area *storage;
-
-	int err = flash_area_open(FIXED_PARTITION_ID(storage_partition), &storage);
-
-	if (err) {
-		LOG_ERR("Sleep flag: storage open FAILED (err %d)", err);
-		return;
-	}
-	err = flash_area_erase(storage, 0, STORAGE_FLAG_PAGE_SIZE); /* page A only: keeps page B */
-	flash_area_close(storage);
-	if (err) {
-		LOG_ERR("Sleep flag: save FAILED (err %d)", err);
-		return;
-	}
-	LOG_INF("Sleeping: saved in flash");
 }
 
 /* After a firmware update the new firmware runs "on trial": if the device resets before this
@@ -284,7 +211,9 @@ int main(void)
 	/* Gain/offset from the factory calibration (flash page B), or x1 / 0 if never calibrated */
 	calibration_load();
 
-	/* Factory calibration: MOKO's PC tool can talk to us over UART for a while, then the UART is off */
+	/* Factory calibration: MOKO's PC tool can talk to us over UART for a while, then the UART is off.
+	 * Its sleep command (0x34) saves "asleep" in flash, so the check below sleeps, even if activated before
+	 */
 	calibration_uart_listen();
 
 	/* Brand-new tape, or put to sleep last time: asleep until the button is held.

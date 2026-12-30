@@ -12,10 +12,13 @@
 			output-high;
 		};
 
-		/* RX: chip listens -> input, filter out short noise spikes */
+		/* RX: chip listens -> input, filter out short noise spikes,
+		 * pulled up so it idles HIGH (UART idle level) when nothing is connected
+		 */
 		group1 {
 			pins = <USART1_RX_PB0>;
 			input-enable;
+			bias-pull-up;
 			silabs,input-filter;
 		};
 	};

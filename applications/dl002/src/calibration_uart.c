@@ -19,13 +19,14 @@
 #include <em_device.h>                 /* DEVINFO: the chip's built-in MAC address */
 #include "calibration_uart.h"
 #include "activation.h"                /* save_sleeping(), is_activated(): 0x34 */
+#include "temperature.h"               /* temperature_read_ohm_x100(): 0x45 */
 
 LOG_MODULE_REGISTER(calibration_uart);
 
-/* Listen this long after power-on, and again after each command. Placeholder until MOKO
- * says how long their tool needs
+/* Listen this long after power-on, and again after each command. MOKO's own firmware keeps
+ * its UART open 30 s after power-on (MOKO, 2026-12-30); also covers their 30 s resistor swap (doc 4.5)
  */
-#define CALIBRATION_UART_LISTEN_MS  10000
+#define CALIBRATION_UART_LISTEN_MS  30000
 /* Bytes inside a frame come < 1 ms apart (a few ms if the PC's USB adapter splits it).
  * Half a frame and then this long with nothing = junk: throw it away
  */
@@ -41,8 +42,9 @@ LOG_MODULE_REGISTER(calibration_uart);
 #define RESULT_FAILURE  0x55
 
 /* Commands (doc 2.2) */
-#define COMMAND_MAC    0x01
-#define COMMAND_SLEEP  0x34
+#define COMMAND_MAC         0x01
+#define COMMAND_RESISTANCE  0x45
+#define COMMAND_SLEEP       0x34
 
 /* MOKO's firmware ignores the same command again within 300 ms (uart_commd.c:79-97),
  * so a repeated command gets one reply, not two
@@ -101,6 +103,17 @@ static void send_mac(void)
 	send_reply(COMMAND_MAC, mac, sizeof(mac));
 }
 
+/* 0x45 reply: PT100 resistance in 0.01 ohm, 2 bytes big-endian, not corrected by the
+ * calibration (doc 4.2: 100.00 ohm -> 27 10). 0 = no valid reading, as MOKO's firmware
+ */
+static void send_resistance(void)
+{
+	uint8_t resistance[2];
+
+	sys_put_be16(temperature_read_ohm_x100(), resistance);
+	send_reply(COMMAND_RESISTANCE, resistance, sizeof(resistance));
+}
+
 /* Answer one command. Returns true once 0x34 (sleep) is done: stop listening */
 static bool answer_command(uint8_t command, uint8_t data_length)
 {
@@ -109,6 +122,14 @@ static bool answer_command(uint8_t command, uint8_t data_length)
 		/* Read only (LEN 0). Writing a MAC (LEN 6) is refused: the MAC is the chip's own */
 		if (data_length == 0) {
 			send_mac();
+		} else {
+			send_result(command, false);
+		}
+		return false;
+	case COMMAND_RESISTANCE:
+		/* Read only (LEN 0), as MOKO's firmware */
+		if (data_length == 0) {
+			send_resistance();
 		} else {
 			send_result(command, false);
 		}

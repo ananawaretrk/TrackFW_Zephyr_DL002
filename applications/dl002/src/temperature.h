@@ -7,5 +7,7 @@
 
 int temperature_init(void);
 int16_t temperature_read(void);
+/* PT100 resistance in 0.01 ohm, not corrected by the calibration. 0 = no valid reading */
+uint16_t temperature_read_ohm_x100(void);
 
 #endif

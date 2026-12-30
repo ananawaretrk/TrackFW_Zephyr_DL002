@@ -39,14 +39,15 @@ int temperature_init(void)
 	return 0;
 }
 
-/* Wake the HCT6911, turn the excitation current back on (setup_pt100), take one reading and put
- * it back to sleep. Returns the temperature in 0.01 °C, or TEMP_NO_READING on any failure
- * (the function that failed has already printed why).
+/* One PT100 reading: wake the HCT6911, turn the excitation current back on (setup_pt100),
+ * read, put it back to sleep. Gives the MEASURED resistance in ohm (not calibrated).
+ * Returns false on any failure, or if it is outside the probe's range (probe unplugged
+ * or shorted). The reason is already printed.
  */
-int16_t temperature_read(void)
+static bool read_pt100(float *r_ohm)
 {
 	if (!adc_ready) {
-		return TEMP_NO_READING;
+		return false;
 	}
 
 	int32_t pt100_code;
@@ -58,28 +59,60 @@ int16_t temperature_read(void)
 	hct6911_sleep();
 
 	if (!reading_ok) {
-		return TEMP_NO_READING;
+		return false;
 	}
 
-	float r_ohm = pt100_code_to_ohm(pt100_code);
-	float temp_c = pt100_ohm_to_celsius(r_ohm);
+	*r_ohm = pt100_code_to_ohm(pt100_code);
 
-	/* For the logs: whole numbers, no %f (printing floats costs ~5 KB of flash) */
-	int r_milliohm = (int)lroundf(r_ohm * 1000.0f);
-	int r_milliohm_abs = abs(r_milliohm);
+	/* Probe check only: a temperature outside the rated range = unplugged or shorted */
+	float temp_c = pt100_ohm_to_celsius(*r_ohm);
 
 	if (temp_c < PT100_MIN_CELSIUS || temp_c > PT100_MAX_CELSIUS) {
+		/* For the logs: whole numbers, no %f (printing floats costs ~5 KB of flash) */
+		int r_milliohm = (int)lroundf(*r_ohm * 1000.0f);
+		int r_milliohm_abs = abs(r_milliohm);
+
 		LOG_WRN("PT100 out of range: R = %s%d.%03d ohm (probe unplugged or shorted?)",
 		        (r_milliohm < 0) ? "-" : "", r_milliohm_abs / 1000, r_milliohm_abs % 1000);
+		return false;
+	}
+	return true;
+}
+
+/* Temperature in 0.01 °C, or TEMP_NO_READING on any failure (already printed) */
+int16_t temperature_read(void)
+{
+	float r_ohm;
+
+	if (!read_pt100(&r_ohm)) {
 		return TEMP_NO_READING;
 	}
+
+	float temp_c = pt100_ohm_to_celsius(r_ohm);
 
 	/* 23.40 °C -> 2340 (rounded, so 23.3999 doesn't become 2339) */
 	int16_t temp_centi_celsius = (int16_t)lroundf(temp_c * 100.0f);
 	int temp_abs = abs(temp_centi_celsius);
+	/* In range R is always positive (60.26 ... 183.19 ohm) */
+	int r_milliohm = (int)lroundf(r_ohm * 1000.0f);
 
 	LOG_INF("PT100 R = %d.%03d ohm, T = %s%d.%02d C",
-	        r_milliohm_abs / 1000, r_milliohm_abs % 1000,
+	        r_milliohm / 1000, r_milliohm % 1000,
 	        (temp_centi_celsius < 0) ? "-" : "", temp_abs / 100, temp_abs % 100);
 	return temp_centi_celsius;
+}
+
+/* PT100 resistance in 0.01 ohm (100.00 ohm -> 10000), NOT corrected by the calibration:
+ * MOKO's 0x45 and the calibration itself need the measured value.
+ * In range it is 6026 ... 18319 (60.26 ohm at -100 °C, 183.19 ohm at 220 °C): fits 16 bits.
+ * Returns 0 if there is no valid reading (as MOKO's firmware: 0 = probe disconnected).
+ */
+uint16_t temperature_read_ohm_x100(void)
+{
+	float r_ohm;
+
+	if (!read_pt100(&r_ohm)) {
+		return 0;
+	}
+	return (uint16_t)lroundf(r_ohm * 100.0f);
 }

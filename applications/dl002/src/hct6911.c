@@ -15,7 +15,7 @@ LOG_MODULE_REGISTER(hct6911);
 /* Timing */
 #define HCT6911_RESET_WAIT_MS    15	/* reset takes 10 ms ([HCT] p.40) + margin */
 #define HCT6911_WAKE_US          200	/* wait after POWD=0 before a conversion ([HCT] p.20) */
-#define HCT6911_CONV_TIMEOUT_MS  500	/* one result takes ~120 ms ([HCT] p.19), so ~4x margin */
+#define HCT6911_CONV_TIMEOUT_MS  500	/* one result takes ~160 ms at 6.25 Hz, 1st-order ([HCT] p.19), so ~3x margin */
 
 /* SPI mode 0 (no CPOL/CPHA flags): SCLK idles low, sampled on rising edge ([HCT] p.31-32) */
 static const struct spi_dt_spec hct = SPI_DT_SPEC_GET(DT_NODELABEL(hct6911),
@@ -197,8 +197,8 @@ int hct6911_setup_pt100(void)
 	/* CONV_CONF0 fields: [HCT] p.36-39, Table 5-5 */
 	uint32_t conv_conf0 =
 		BIT(31) |		/* CONV_EN: use this conversion setting */
-		(0x8 << 20) |		/* DR: 25 Hz data rate */
-		(0x1 << 16) |		/* FLIT_TYPE: 3rd-order filter */
+		(0xA << 20) |		/* DR: 6.25 Hz data rate (as MOKO: HCT69xx.c:797) */
+		(0x0 << 16) |		/* FLIT_TYPE: 1st-order filter (as MOKO: HCT69xx.c:655) */
 		(0x0 << 14) |		/* REFSEL: REFP1/REFN1 = across R74 */
 					/* bits 13/12 = 0: signal + reference buffers ON (default) */
 		(0x3 << 8) |		/* GA: gain x8 (schematic) */
@@ -278,7 +278,7 @@ static int wait_until_ready(int timeout_ms)
  * CS is held LOW from the start command until the result has been read.
  *   1. before start: DOUT is HIGH (idle, R82 pull-up)
  *   2. send CMD_SINGLE_CONVERSION (0x80) = "start measuring"
- *   3. wait for DOUT LOW = result ready (~120 ms at 25 Hz, 3rd-order filter, [HCT] p.19)
+ *   3. wait for DOUT LOW = result ready (~160 ms at 6.25 Hz, 1st-order filter, [HCT] p.19)
  *   4. send CMD_READ_RESULT (0x42) = "send me the result", clock in 24 bits, CS HIGH
  *   5. SYS_CONF0 CKS_ERR = 0: no command byte was rejected ([HCT] p.41)
  * On failure: prints which step failed and returns a negative error code.

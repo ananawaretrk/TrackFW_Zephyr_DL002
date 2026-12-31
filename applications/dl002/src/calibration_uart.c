@@ -15,7 +15,7 @@
 #include <zephyr/drivers/uart.h>       /* uart_poll_in(), uart_poll_out() */
 #include <zephyr/pm/device.h>          /* pm_device_action_run(): UART off */
 #include <zephyr/logging/log.h>
-#include <zephyr/sys/byteorder.h>      /* sys_put_be16(), sys_put_be32() */
+#include <zephyr/sys/byteorder.h>      /* sys_put_be16(), sys_put_be32(), sys_get_be16() */
 #include <em_device.h>                 /* DEVINFO: the chip's built-in MAC address */
 #include "calibration_uart.h"
 #include "activation.h"                /* save_sleeping(), is_activated(): 0x34 */
@@ -47,6 +47,12 @@ LOG_MODULE_REGISTER(calibration_uart);
 #define COMMAND_RESISTANCE  0x45
 #define COMMAND_CALIBRATION_READ  0x44
 #define COMMAND_SLEEP       0x34
+#define COMMAND_CALIBRATE_R0  0x42
+
+/* Calibration (doc 4.3-4.5; MOKO PT100_Calibration.h) */
+#define CALIBRATION_START         0x01    /* 0x42/0x43 DATA[0] (frame byte 4) = "Start calibration" (doc 4.3) */
+#define CALIBRATION_SAMPLES       4       /* reads averaged (GAIN_SAMPLE_TIMES) */
+#define CALIBRATION_RH_WINDOW_MS  30000   /* 0x43 allowed this long after the 0x42 reply (GAINRH_SAMPLE_WAIT_S) */
 
 /* MOKO's firmware ignores the same command again within 300 ms (uart_commd.c:79-97),
  * so a repeated command gets one reply, not two
@@ -54,6 +60,11 @@ LOG_MODULE_REGISTER(calibration_uart);
 #define REPEAT_IGNORE_MS  300
 
 static const struct device *const uart = DEVICE_DT_GET(DT_NODELABEL(usart1));
+
+/* 0x42 results, kept in RAM only (0x43 uses them) */
+static uint16_t r0_nominal_x100;   /* what the resistor should be (100.00 ohm), 0.01 ohm */
+static uint32_t r0_average_x100;   /* what we measured on it, 0.01 ohm */
+static int64_t rh_window_end;      /* 0x43 allowed until this time. 0 = no good 0x42 yet */
 
 /* A frame from the PC, ending in EE, with the right checksum */
 static bool frame_is_valid(const uint8_t *frame)
@@ -129,8 +140,45 @@ static void send_calibration(void)
 	send_reply(COMMAND_CALIBRATION_READ, values, sizeof(values));
 }
 
+/* 4 resistance reads averaged, in 0.01 ohm (as MOKO's Task_PT100_calibration).
+ * false if any read fails: a failed read is not averaged in (doc 4.3: 55 -> check resistor, wiring)
+ */
+static bool read_average_ohm_x100(uint32_t *average_x100)
+{
+	uint32_t sum = 0;
+
+	for (int sample = 0; sample < CALIBRATION_SAMPLES; sample++) {
+		uint16_t reading_x100 = temperature_read_ohm_x100();
+
+		if (reading_x100 == 0) {
+			return false;
+		}
+		sum += reading_x100;
+	}
+	*average_x100 = sum / CALIBRATION_SAMPLES;
+	LOG_INF("Calibration: average R = %u (0.01 ohm)", *average_x100);
+	return true;
+}
+
+/* 0x42: measure the 100 ohm resistor (doc 4.3). DATA: 01, then what it should be (0.01 ohm, big-endian).
+ * true = done, 0x43 allowed for 30 s. false = bad command or a read failed
+ */
+static bool calibrate_r0(const uint8_t *data, uint8_t data_length)
+{
+	if (data_length != 3 || data[0] != CALIBRATION_START) {
+		return false;
+	}
+	rh_window_end = 0;   /* a new 0x42 starts over */
+	if (!read_average_ohm_x100(&r0_average_x100)) {
+		return false;
+	}
+	r0_nominal_x100 = sys_get_be16(&data[1]);
+	rh_window_end = k_uptime_get() + CALIBRATION_RH_WINDOW_MS;   /* starts after the reads (doc 4.5) */
+	return true;
+}
+
 /* Answer one command. Returns true once 0x34 (sleep) is done: stop listening */
-static bool answer_command(uint8_t command, uint8_t data_length)
+static bool answer_command(uint8_t command, const uint8_t *data, uint8_t data_length)
 {
 	switch (command) {
 	case COMMAND_MAC:
@@ -156,6 +204,9 @@ static bool answer_command(uint8_t command, uint8_t data_length)
 		} else {
 			send_result(command, false);
 		}
+		return false;
+	case COMMAND_CALIBRATE_R0:
+		send_result(command, calibrate_r0(data, data_length));
 		return false;
 	case COMMAND_SLEEP:
 		/* Say "success" only once it will surely sleep: "asleep" saved in flash and read back */
@@ -226,7 +277,7 @@ void calibration_uart_listen(void)
 
 		if (frame_is_valid(frame) && !repeat) {
 			LOG_INF("Calibration UART: command 0x%02x", command);
-			sleep_done = answer_command(command, frame[3]);
+			sleep_done = answer_command(command, &frame[4], frame[3]);
 			listen_until = k_uptime_get() + CALIBRATION_UART_LISTEN_MS;
 			last_command = command;
 			last_command_time = now;

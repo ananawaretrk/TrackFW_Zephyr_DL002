@@ -20,7 +20,7 @@
 #include "calibration_uart.h"
 #include "activation.h"                /* save_sleeping(), is_activated(): 0x34 */
 #include "temperature.h"               /* temperature_read_ohm_x100(): 0x45 */
-#include "calibration.h"               /* calibration_get(): 0x44 */
+#include "calibration.h"               /* calibration_get(), _calculate(), _save(): 0x43, 0x44 */
 
 LOG_MODULE_REGISTER(calibration_uart);
 
@@ -48,6 +48,7 @@ LOG_MODULE_REGISTER(calibration_uart);
 #define COMMAND_CALIBRATION_READ  0x44
 #define COMMAND_SLEEP       0x34
 #define COMMAND_CALIBRATE_R0  0x42
+#define COMMAND_CALIBRATE_RH  0x43
 
 /* Calibration (doc 4.3-4.5; MOKO PT100_Calibration.h) */
 #define CALIBRATION_START         0x01    /* 0x42/0x43 DATA[0] (frame byte 4) = "Start calibration" (doc 4.3) */
@@ -177,6 +178,30 @@ static bool calibrate_r0(const uint8_t *data, uint8_t data_length)
 	return true;
 }
 
+/* 0x43: measure the 180 ohm resistor, work out gain/offset, save (doc 4.4).
+ * Only within 30 s of a good 0x42, one try (doc 4.5). true only once saved and read back
+ */
+static bool calibrate_rh(const uint8_t *data, uint8_t data_length)
+{
+	uint32_t rh_average_x100;
+	int32_t gain_q16;
+	int32_t offset_x100;
+	bool window_open = (rh_window_end != 0) && (k_uptime_get() < rh_window_end);
+
+	if (data_length != 3 || data[0] != CALIBRATION_START || !window_open) {
+		return false;
+	}
+	rh_window_end = 0;   /* one try: any failure -> start again from 0x42 (doc 4.5) */
+	if (!read_average_ohm_x100(&rh_average_x100)) {
+		return false;
+	}
+	if (!calibration_calculate(r0_nominal_x100, sys_get_be16(&data[1]),
+				   r0_average_x100, rh_average_x100, &gain_q16, &offset_x100)) {
+		return false;
+	}
+	return calibration_save(gain_q16, offset_x100) == 0;
+}
+
 /* Answer one command. Returns true once 0x34 (sleep) is done: stop listening */
 static bool answer_command(uint8_t command, const uint8_t *data, uint8_t data_length)
 {
@@ -207,6 +232,9 @@ static bool answer_command(uint8_t command, const uint8_t *data, uint8_t data_le
 		return false;
 	case COMMAND_CALIBRATE_R0:
 		send_result(command, calibrate_r0(data, data_length));
+		return false;
+	case COMMAND_CALIBRATE_RH:
+		send_result(command, calibrate_rh(data, data_length));
 		return false;
 	case COMMAND_SLEEP:
 		/* Say "success" only once it will surely sleep: "asleep" saved in flash and read back */

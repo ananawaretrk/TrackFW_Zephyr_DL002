@@ -18,6 +18,10 @@ int calibration_save(int32_t gain_q16, int32_t offset_x100);
 /* The values in use now: loaded, saved or default */
 void calibration_get(int32_t *gain_q16, int32_t *offset_x100);
 
+/* Corrects a measured resistance in ohm with the gain/offset in use (MOKO doc §5):
+ * R x gain / 65536 + offset / 100. Float: same formula, keeps the fraction */
+float calibration_apply(float r_ohm);
+
 /* 0x43: MOKO's gain/offset maths (PT100_Calibration.c:13-44). All resistances in 0.01 ohm.
  * false = the RH reading is not >= 0.20 ohm above the R0 reading, or a result doesn't fit 32 bits
  */

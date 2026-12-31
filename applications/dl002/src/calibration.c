@@ -104,11 +104,16 @@ int calibration_save(int32_t gain_q16, int32_t offset_x100)
 	return 0;
 }
 
-/* Gives the gain/offset in use now: for the 0x44 reply, and later to correct readings */
+/* Gives the gain/offset in use now: for the 0x44 reply */
 void calibration_get(int32_t *gain_q16, int32_t *offset_x100)
 {
 	*gain_q16 = gain_in_use_q16;
 	*offset_x100 = offset_in_use_x100;
+}
+
+float calibration_apply(float r_ohm)
+{
+	return r_ohm * (float)gain_in_use_q16 / 65536.0f + (float)offset_in_use_x100 / 100.0f;
 }
 
 /* MOKO's hct69_gain_calibration_finish() (PT100_Calibration.c:13-44): same checks, types and maths */

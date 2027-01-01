@@ -36,8 +36,11 @@ static void led_step_handler(struct k_work *work)
 		gpio_pin_set_dt(&led_red, 0);
 	}
 
+	/* LED_FLASH_FOREVER: keeps going until leds_stop_blinking() */
+	bool forever = (pattern_flash_count == LED_FLASH_FOREVER);
+
 	/* All flashes shown (or flash_count 0 = just off) */
-	if (pattern_step >= 2 * pattern_flash_count) {
+	if (!forever && pattern_step >= 2 * pattern_flash_count) {
 		k_spin_unlock(&pattern_lock, key);
 		return;
 	}
@@ -48,7 +51,7 @@ static void led_step_handler(struct k_work *work)
 	pattern_step++;
 
 	uint32_t next_step_ms = turn_on ? pattern_on_ms : pattern_off_ms;
-	bool finished = (pattern_step >= 2 * pattern_flash_count);
+	bool finished = !forever && (pattern_step >= 2 * pattern_flash_count);
 
 	k_spin_unlock(&pattern_lock, key);
 
@@ -92,4 +95,21 @@ void leds_show(enum led_color color, uint32_t on_ms, uint32_t off_ms, uint8_t fl
 
 	/* Run the first step now, in place of any pattern still running */
 	k_work_reschedule(&led_step_work, K_NO_WAIT);
+}
+
+void leds_stop_blinking(void)
+{
+	k_spinlock_key_t key = k_spin_lock(&pattern_lock);
+	bool blinking = (pattern_flash_count == LED_FLASH_FOREVER);
+
+	/* Checked and changed under the lock, so a pattern started meanwhile is never cut off */
+	if (blinking) {
+		pattern_flash_count = 0;   /* flash_count 0 = both LEDs off */
+		pattern_step = 0;
+	}
+	k_spin_unlock(&pattern_lock, key);
+
+	if (blinking) {
+		k_work_reschedule(&led_step_work, K_NO_WAIT);
+	}
 }

@@ -15,4 +15,10 @@ int leds_init(void);
  */
 void leds_show(enum led_color color, uint32_t on_ms, uint32_t off_ms, uint8_t flash_count);
 
+/* flash_count for leds_show(): blink until leds_stop_blinking() */
+#define LED_FLASH_FOREVER  UINT8_MAX
+
+/* Stop a LED_FLASH_FOREVER blink (LED off). Does nothing if any other pattern is running or done */
+void leds_stop_blinking(void);
+
 #endif

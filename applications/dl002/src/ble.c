@@ -143,7 +143,8 @@ static K_WORK_DELAYABLE_DEFINE(connection_timeout_work, connection_timeout_handl
 #define DFU_CONTROL_UUID_VAL  BT_UUID_128_ENCODE(0xcb4d24a2, 0x8a66, 0x4368, 0x9163, 0xa0b1eda5916b)
 #define DFU_UNLOCK_KEY        "TRKDFU"
 #define DFU_UNLOCK_KEY_LEN    (sizeof(DFU_UNLOCK_KEY) - 1)   /* 6, without the '\0' */
-#define DFU_REBOOT_DELAY_MS   2000   /* as AL300: lets the reply to the last chunk reach the phone */
+#define DFU_REBOOT_DELAY_MS   DL002_LED_DFU_DONE_MS   /* red LED first (REQ-029); also lets the reply
+                                                         * to the last chunk reach the phone (AL300: 2000) */
 
 static bool dfu_locked = true;
 
@@ -208,12 +209,13 @@ static void dfu_reboot_handler(struct k_work *work)
 
 static K_WORK_DELAYABLE_DEFINE(dfu_reboot_work, dfu_reboot_handler);
 
-/* MCUmgr calls this once the whole image is in slot 1 (img_mgmt.c:974) */
-static enum mgmt_cb_return dfu_upload_done(uint32_t event, enum mgmt_cb_return prev_status,
-                                           int32_t *rc, uint16_t *group, bool *abort_more,
-                                           void *data, size_t data_size)
+/* MCUmgr calls this when an upload starts (img_mgmt.c:859), fails (img_mgmt.c:472/802/996),
+ * or once the whole image is in slot 1 (img_mgmt.c:976)
+ */
+static enum mgmt_cb_return dfu_upload_event(uint32_t event, enum mgmt_cb_return prev_status,
+                                            int32_t *rc, uint16_t *group, bool *abort_more,
+                                            void *data, size_t data_size)
 {
-	ARG_UNUSED(event);
 	ARG_UNUSED(prev_status);
 	ARG_UNUSED(rc);
 	ARG_UNUSED(group);
@@ -221,16 +223,28 @@ static enum mgmt_cb_return dfu_upload_done(uint32_t event, enum mgmt_cb_return p
 	ARG_UNUSED(data);
 	ARG_UNUSED(data_size);
 
-	/* Mark it "test": MCUboot installs it on the next restart, and goes back to the old
-	 * firmware if confirm_firmware() never confirms it
+	/* REQ-029: green blinks while the image comes in */
+	if (event == MGMT_EVT_OP_IMG_MGMT_DFU_STARTED) {
+		leds_show(LED_GREEN, DL002_LED_DFU_ON_MS, DL002_LED_DFU_OFF_MS, LED_FLASH_FOREVER);
+		return MGMT_CB_OK;
+	}
+	if (event == MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED) {
+		leds_stop_blinking();
+		return MGMT_CB_OK;
+	}
+
+	/* MGMT_EVT_OP_IMG_MGMT_DFU_PENDING: mark it "test": MCUboot installs it on the next restart,
+	 * and goes back to the old firmware if confirm_firmware() never confirms it
 	 */
 	int err = boot_request_upgrade(BOOT_UPGRADE_TEST);
 
 	if (err) {
 		LOG_ERR("Marking the new image FAILED (err %d): not restarting", err);
+		leds_stop_blinking();
 		return MGMT_CB_OK;
 	}
 	LOG_INF("New image received: restarting in %d ms to install it", DFU_REBOOT_DELAY_MS);
+	leds_show(LED_RED, DL002_LED_DFU_DONE_MS, 0, 1);   /* REQ-029: red solid 3 s, then the restart */
 	k_work_schedule(&dfu_reboot_work, K_MSEC(DFU_REBOOT_DELAY_MS));
 	return MGMT_CB_OK;
 }
@@ -241,9 +255,11 @@ static struct mgmt_callback dfu_command_callback = {
 	.event_id = MGMT_EVT_OP_CMD_RECV,
 };
 
-static struct mgmt_callback dfu_upload_done_callback = {
-	.callback = dfu_upload_done,
-	.event_id = MGMT_EVT_OP_IMG_MGMT_DFU_PENDING,
+/* Same group (image), so one callback takes all three: each event is one bit (callbacks.h:50) */
+static struct mgmt_callback dfu_upload_callback = {
+	.callback = dfu_upload_event,
+	.event_id = MGMT_EVT_OP_IMG_MGMT_DFU_STARTED | MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED |
+		    MGMT_EVT_OP_IMG_MGMT_DFU_PENDING,
 };
 
 /* Called by the Bluetooth stack when a phone connects (or the attempt fails) */
@@ -270,6 +286,7 @@ static void disconnected(struct bt_conn *conn, uint8_t reason)
 	LOG_INF("Disconnected: %s (reason 0x%02x)", address_text, reason);
 	k_work_cancel_delayable(&connection_timeout_work);
 	dfu_locked = true;   /* the next phone must send the key again (as AL300 ble.c:160) */
+	leds_stop_blinking();   /* upload cut off by the disconnect: MCUmgr sends no "stopped" for that */
 }
 
 BT_CONN_CB_DEFINE(conn_callbacks) = {
@@ -324,7 +341,7 @@ int ble_init(void)
 {
 	/* DFU lock and auto-install: in place before any phone can connect */
 	mgmt_callback_register(&dfu_command_callback);
-	mgmt_callback_register(&dfu_upload_done_callback);
+	mgmt_callback_register(&dfu_upload_callback);
 
 	/* Start the Bluetooth stack (radio library, controller) */
 	int err = bt_enable(NULL);

@@ -43,4 +43,11 @@ BUILD_ASSERT(DL002_ADV_DURATION_MS < DL002_ADV_CYCLE_MS - DL002_ADV_JITTER_MS, "
 #define DL002_LED_CONNECT_OFF_MS   150
 #define DL002_LED_CONNECT_FLASHES  2
 
+/* DFU upload: green blinks until the whole image is in, then red solid 3 s and the restart (REQ-029).
+ * 0.1 s in every 1 s: easy to see, the LED is on only 10 % of the time
+ */
+#define DL002_LED_DFU_ON_MS    100
+#define DL002_LED_DFU_OFF_MS   900
+#define DL002_LED_DFU_DONE_MS  3000
+
 #endif
